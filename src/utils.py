@@ -42,7 +42,7 @@ COMMANDS = [
     "categories", "groups", "users", "computers", "kerberoasting", "checkacl", "addmember",
     "setpass", "help", "exit", "savepassword", "show_all_history", "offline_search", "shares",
     "get_sid", "getgmsa", "setowner", "genericall", "adduac", "rmuac", "addcomputer", "addrbcd",
-    "ldap", "maq", "checkpac", "trusts"
+    "ldap", "maq", "checkpac", "trusts", "get-network"
 ]
 
 def shell_completer(text, state):
@@ -97,6 +97,7 @@ def show_menu():
     ldap         - Get domain info      - ldap <ip>
     maq          - Get MAQ              - maq
     trusts       - List domain trusts   - trusts
+    get-network  - Dump DNS records     - get-network <DCIP|FQDN> [ALL=true] [ONLY_HOSTS=true]
     checkpac     - Inspect the Kerberos PAC (group SIDs) for the current session - checkpac
     savepassword - Save a password      - savepassword <password>
     show_all_history - Show all query history

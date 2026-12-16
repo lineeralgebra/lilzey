@@ -61,6 +61,10 @@ Once connected, type `help` to see the full menu. Here are some of the most comm
   - `checkacl` / `genericall <target>` / `setowner <target>` / `adduac <username> <FLAG>` / `rmuac <username> <FLAG>`
 - **Active Directory Exploitation**: 
   - `addmember <group> <user>` / `addcomputer <name> <password>` / `setpass <user> <newpassword>` / `getgmsa <account>`
+- **DNS Enumeration**:
+  - `get-network <DCIP|FQDN>` to dump AD-integrated DNS records (works anonymously, or uses the active session if no target is given).
+  - Options: `ALL=true` (include CNAME/NS/PTR records and hostnames), `ONLY_HOSTS=true` (hostnames only).
+  - Results are saved to `./logs/<DOMAIN>_network_<timestamp>.log` in the current working directory.
 - **SMB Shares**: 
   - `shares <ip>` to enumerate.
   - `shares <ip> <share> get <file>` to download.

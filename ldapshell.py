@@ -23,6 +23,7 @@ from src.acls import cmd_setowner, cmd_genericall, cmd_addrbcd
 from src.auth import samr_set_password
 from src.kerberos_seal import sealed_kerberos_connect
 from src.discover import get_domain_info
+from src.network import run_get_network
 sessions = Session()
 current_session = None
 history = Session()
@@ -1002,6 +1003,10 @@ def connect(initial_command=None):
                 print("No active session! Please 'use' a session or 'connect' first.")
                 continue
             list_trusts(current_session["conn"], current_session["base_dn"])
+
+        elif command[0] == "get-network":
+            domain = current_session.get("domain") if current_session else None
+            run_get_network(command[1:], session=current_session, domain=domain)
 
         elif command[0] == "maq":
             if not current_session:
