@@ -151,18 +151,10 @@ def list_computers(conn, base_dn):
             if not "Domain Controllers" in distinguishedNamee:
                 print(f"[bold red]{comp} has weakkness try pre2k for this computer[/bold red]")
 
-def kerberoastable(conn, base_dn):
-    conn.search(base_dn, "(&(objectClass=user)(!(objectClass=computer))(servicePrincipalName=*)(!(sAMAccountName=krbtgt)))", attributes=["sAMAccountName", "servicePrincipalName"])
-    print("\n[bold red]Kerberoastable Accounts[/bold red]")
-
-    for entry in conn.entries:
-        user = str(entry.sAMAccountName)
-
-        spn = ""
-
-        if "servicePrincipalName" in entry:
-            spn = str(entry.servicePrincipalName)
-        print(f"[bold red] {user} - {spn}[/bold red]")
+def kerberoastable(conn, base_dn, session=None):
+    """List SPN accounts and, when a session is given, request/print their TGS hashes."""
+    from src.kerberoast import kerberoastable as _kerberoastable
+    return _kerberoastable(conn, base_dn, session=session)
 
 def get_sid(conn, base_dn, username):
     """Retrieve and display the SID for a given user."""

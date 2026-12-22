@@ -41,8 +41,9 @@ COMMANDS = [
     "sessions", "status", "query", "history", "batch_lookup",
     "categories", "groups", "users", "computers", "kerberoasting", "checkacl", "addmember",
     "setpass", "help", "exit", "savepassword", "show_all_history", "offline_search", "shares",
-    "get_sid", "getgmsa", "setowner", "genericall", "adduac", "rmuac", "addcomputer", "addrbcd",
-    "ldap", "maq", "checkpac", "trusts", "get-network"
+    "get_sid", "getgmsa", "setowner", "genericall", "adduac", "rmuac", "fix_logonHours",
+    "addcomputer", "addrbcd", "ldap", "maq", "checkpac", "trusts", "get-network",
+    "timeroast", "asreproast"
 ]
 
 def shell_completer(text, state):
@@ -75,7 +76,8 @@ def show_menu():
     groups       - List all groups
     users        - List all users
     computers    - List all computers
-    kerberoasting- List kerberoastable accounts
+    kerberoasting- List kerberoastable accounts and request/print their TGS hashes (saved to logs/)
+    asreproast   - Enumerate AS-REP roastable accounts (DONT_REQ_PREAUTH) and request/print their AS-REP hashes (saved to logs/)
     checkacl     - Check ACLs for current session user using aclftw
     addmember    - Add member to group - addmember <group> <user>
     setpass      - Set user password - setpass <user> <newpassword>
@@ -92,12 +94,17 @@ def show_menu():
     genericall   - Grant GenericAll     - genericall <target_dn>
     adduac       - Add UAC flag         - adduac <username> <FLAG>
     rmuac        - Remove UAC flag      - rmuac <username> <FLAG>
+    fix_logonHours - Remove logon-hours restriction - fix_logonHours <username>
     addcomputer  - Add a computer       - addcomputer <computername> <password>
     addrbcd      - Grant RBCD           - addrbcd <target> <computer> (S4U2Proxy)
     ldap         - Get domain info      - ldap <ip>
     maq          - Get MAQ              - maq
     trusts       - List domain trusts   - trusts
     get-network  - Dump DNS records     - get-network <DCIP|FQDN> [ALL=true] [ONLY_HOSTS=true]
+    timeroast    - Roast computer/trust account hashes over NTP
+                   timeroast [DCIP|FQDN] [RIDS=512-580,600-1400] [RATE=180] [TIMEOUT=24]
+                             [SRC_PORT=0] [OLD_HASHES=true] [RESOLVE=true] [OUT=file]
+                   (hashcat mode 31300; uses active session DC/name resolution when available)
     checkpac     - Inspect the Kerberos PAC (group SIDs) for the current session - checkpac
     savepassword - Save a password      - savepassword <password>
     show_all_history - Show all query history
