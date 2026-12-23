@@ -24,6 +24,9 @@ from src.auth import samr_set_password
 from src.kerberos_seal import sealed_kerberos_connect
 from src.discover import get_domain_info
 from src.network import run_get_network
+from src.timeroast import run_timeroast
+from src.asreproast import asreproastable
+from src.logonhours import fix_logon_hours
 sessions = Session()
 current_session = None
 history = Session()
@@ -569,7 +572,12 @@ def connect(initial_command=None):
             if not current_session:
                 print("No Active Session!")
                 continue
-            kerberoastable(current_session["conn"], current_session["base_dn"])
+            kerberoastable(current_session["conn"], current_session["base_dn"], session=current_session)
+        elif command[0] in ("asreproast", "asreproasting"):
+            if not current_session:
+                print("No Active Session!")
+                continue
+            asreproastable(current_session["conn"], current_session["base_dn"], session=current_session)
         elif command[0] == "computers":
             if not current_session:
                 print("No Active Session!")
@@ -977,6 +985,21 @@ def connect(initial_command=None):
                 print(f"[-] Error modifying UAC: {e}")
                 if conn_failed_authz(current_session):
                     print_pac_hint(current_session)
+        elif command[0].lower() == "fix_logonhours":
+            if not current_session:
+                print("No active session! Please 'use' a session or 'connect' first.")
+                continue
+            if len(command) < 2:
+                print("fix_logonHours <username>")
+                continue
+            try:
+                ok = fix_logon_hours(current_session["conn"], current_session["base_dn"], command[1])
+                if not ok and conn_failed_authz(current_session):
+                    print_pac_hint(current_session)
+            except Exception as e:
+                print(f"[-] Error fixing logonHours: {e}")
+                if conn_failed_authz(current_session):
+                    print_pac_hint(current_session)
         elif command[0] == "addcomputer":
             if not current_session:
                 print("No active session!")
@@ -1007,6 +1030,10 @@ def connect(initial_command=None):
         elif command[0] == "get-network":
             domain = current_session.get("domain") if current_session else None
             run_get_network(command[1:], session=current_session, domain=domain)
+
+        elif command[0] == "timeroast":
+            domain = current_session.get("domain") if current_session else None
+            run_timeroast(command[1:], session=current_session, domain=domain)
 
         elif command[0] == "maq":
             if not current_session:
