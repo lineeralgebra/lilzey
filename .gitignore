@@ -1,0 +1,6 @@
+__pycache__/
+logs/
+passwords.txt
+.ldap_shell_history
+*.ccache
+usernames.txt
