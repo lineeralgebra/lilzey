@@ -80,6 +80,47 @@ def set_password(conn, user_dn, new_password):
     else:
         print("[-] Failed:", conn.result)
 
+
+def _escape_filter_chars(value):
+    """Escape RFC 4515 special characters for safe LDAP filter embedding."""
+    out = []
+    for ch in str(value):
+        if ch in "\\*()\x00":
+            out.append("\\%02x" % ord(ch))
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
+def reset_password_ldap(conn, base_dn, target_user, new_password):
+    """Reset target_user's password over the *existing* LDAP connection,
+    regardless of how that connection authenticated (password, NTLM hash, or a
+    sealed/LDAPS Kerberos bind) -- unlike SAMR, this needs no credentials of
+    its own. AD will reject the unicodePwd modify with resultCode 53
+    (unwillingToPerform) if the connection isn't confidential (LDAPS, or a
+    signed+sealed Kerberos bind); the caller decides whether to fall back to
+    SAMR in that case.
+
+    Returns (True, None) on success, or (False, conn.result) on failure.
+    """
+    escaped_user = _escape_filter_chars(target_user)
+    conn.search(base_dn, f"(sAMAccountName={escaped_user})", attributes=["distinguishedName"])
+    if not conn.entries:
+        return False, {"result": None, "description": f"could not find user '{target_user}'"}
+
+    entry = conn.entries[0]
+    try:
+        target_dn = str(entry.distinguishedName)
+    except Exception:
+        target_dn = str(entry.distinguishedName.value)
+
+    pwd = f'"{new_password}"'.encode("utf-16-le")
+    conn.modify(target_dn, {"unicodePwd": [(MODIFY_REPLACE, [pwd])]})
+    result = getattr(conn, "result", {}) or {}
+    if result.get("result") == 0:
+        return True, None
+    return False, result
+
 def modify_uac(conn, base_dn, target_user, flag_name, action="add"):
     if flag_name not in UAC_FLAGS:
         print(f"[bold red][-] Unknown UAC flag:[/bold red] {flag_name}")

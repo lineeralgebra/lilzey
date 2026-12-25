@@ -41,9 +41,9 @@ COMMANDS = [
     "sessions", "status", "query", "history", "batch_lookup",
     "categories", "groups", "users", "computers", "kerberoasting", "checkacl", "addmember",
     "setpass", "help", "exit", "savepassword", "show_all_history", "offline_search", "shares",
-    "get_sid", "getgmsa", "setowner", "genericall", "adduac", "rmuac", "fix_logonHours",
+    "get_sid", "getgmsa", "setowner", "genericall", "genericwrite", "adduac", "rmuac", "fix_logonHours",
     "addcomputer", "addrbcd", "ldap", "maq", "checkpac", "trusts", "get-network",
-    "timeroast", "asreproast"
+    "timeroast", "asreproast", "bloodhound", "check_interesting", "highvalue"
 ]
 
 def shell_completer(text, state):
@@ -56,61 +56,130 @@ readline.set_completer(shell_completer)
 readline.parse_and_bind("tab: complete")
 
 
+# (command, usage, one-line description). Grouped by category; see show_menu().
+MENU = [
+    ("Connect & Sessions", [
+        ("connect", "<user> <pass> <domain> <dc_ip>", "NTLM connect"),
+        ("connectssl", "<user> <pass> <domain> <dc_ip>", "NTLM connect over LDAPS"),
+        ("connect_hash", "<user> <nthash> <domain> <dc_ip>", "Pass-the-hash (NTLM)"),
+        ("connectk", "<user> <pass> <domain> <dc_ip>", "Kerberos connect"),
+        ("connectk_hash", "<user> <nthash> <domain> <dc_ip>", "Kerberos w/ hash (NTLM disabled)"),
+        ("use_ticket", "<path.ccache|.kirbi> <dc_ip> [domain]", "Connect from an existing ticket, no password needed"),
+        ("use", "<id>", "Switch active session"),
+        ("sessions", "", "List saved sessions"),
+        ("status", "", "Show session status"),
+        ("disconnect", "", "Drop current session"),
+    ]),
+    ("Recon", [
+        ("categories", "", "Show object categories"),
+        ("groups", "", "List groups + OUs (with members)"),
+        ("users", "", "List all users"),
+        ("computers", "", "List all computers"),
+        ("trusts", "", "List domain trusts"),
+        ("query", "<user>", "Full lookup incl. SPNs"),
+        ("batch_lookup", "", "Look up a batch of users"),
+        ("offline_search", "<user>", "Search cached users, offline"),
+        ("get_sid", "<user>", "Resolve a user's SID"),
+        ("maq", "", "Show MachineAccountQuota"),
+        ("checkpac", "", "Inspect this session's Kerberos PAC"),
+        ("ldap", "<ip>", "Grab domain info, unauthenticated"),
+        ("get-network", "<dc> [ALL] [ONLY_HOSTS]", "Dump DNS records"),
+        ("shares", "<ip> [share] [get|put f]", "Enumerate/browse/get/put SMB shares"),
+    ]),
+    ("High Value & Findings", [
+        ("highvalue", "", "Privileged groups + adminCount=1 objects"),
+        ("check_interesting", "[--only NAME,...]", "logonHours, RC4/AES, pwd policy, delegation, UAC, leaks, logon scripts"),
+        ("checkacl", "", "Check this user's ACLs (aclftw)"),
+        ("bloodhound", "[--no-transitive]", "Collect BloodHound CE data (all trusts by default)"),
+    ]),
+    ("Kerberos Attacks", [
+        ("kerberoasting", "", "Roast SPN accounts -> TGS hashes"),
+        ("asreproast", "", "Roast DONT_REQ_PREAUTH accounts"),
+        ("timeroast", "[DCIP] [RIDS=...]", "Roast computer/trust hashes over NTP"),
+        ("getgmsa", "<account>", "Read a gMSA's password"),
+    ]),
+    ("ACLs & Attributes", [
+        ("setowner", "<target>", "Take ownership of an object"),
+        ("genericall", "<target>", "Grant GenericAll (full control)"),
+        ("genericwrite", "<target>", "Grant GenericWrite (write-only, no owner/pwd rights)"),
+        ("addrbcd", "<target> <computer>", "Grant RBCD (S4U2Proxy)"),
+        ("adduac", "<user> <FLAG>", "Add a UAC flag"),
+        ("rmuac", "<user> <FLAG>", "Remove a UAC flag"),
+        ("fix_logonHours", "<user>", "Clear logon-hours restriction"),
+    ]),
+    ("Exploitation", [
+        ("addmember", "<group> <user>", "Add a user to a group"),
+        ("addcomputer", "<name> <password>", "Add a computer account"),
+        ("setpass", "<user> [newpass]", "Set/reset password (auto-gen if omitted)"),
+    ]),
+    ("Utility", [
+        ("history", "", "Show query history"),
+        ("show_all_history", "", "Show all query history"),
+        ("savepassword", "<password>", "Save a password for later"),
+        ("help", "", "Show this menu"),
+        ("exit", "", "Exit the shell"),
+    ]),
+]
+
+
+def _escape_markup_brackets(text):
+    """Rich's markup parser reads a bare lowercase '[word]' as a style tag
+    and silently swallows it (e.g. '[domain]' or '[newpass]' vanish, while
+    '[ALL]' or '[--no-transitive]' happen to survive by luck of casing) --
+    so any literal '[' meant to show an optional argument has to be escaped
+    as '\\[' to always render. Applied at print time, after padding is
+    computed on the plain (unescaped) text, since the escape's backslash
+    doesn't occupy a visible column."""
+    return text.replace("[", r"\[")
+
+
 def show_menu():
-    print("""
-    Available Commands :
-    connect <username> <password> <domain> <dc_ip> - Connect to AD
-    connectk <username> <password> <domain> <dc_ip> - Connect to AD via Kerberos
-    connectssl <username> <password> <domain> <dc_ip> - Connect to AD via SSL
-    connect_hash <username> <nthash> <domain> <dc_ip> - Connect using NT Hash (NTLM)
-    connectk_hash <username> <nthash> <domain> <dc_ip> - Connect via Kerberos using NT Hash (works when NTLM is disabled)
-    use_ticket <ccache_file> <dc_ip> [domain] - Connect via Kerberos reusing an existing ticket file (.ccache/.kirbi), no password needed
-    disconnect   - Disconnect from AD
-    use <id>     - Use a specific session
-    sessions     - Current sessions
-    status       - Show status
-    query        - Query for user (includes servicePrincipalName) - query <username>
-    history      - Check history pop
-    batch_lookup - batch users
-    categories   - Show categories
-    groups       - List all groups
-    users        - List all users
-    computers    - List all computers
-    kerberoasting- List kerberoastable accounts and request/print their TGS hashes (saved to logs/)
-    asreproast   - Enumerate AS-REP roastable accounts (DONT_REQ_PREAUTH) and request/print their AS-REP hashes (saved to logs/)
-    checkacl     - Check ACLs for current session user using aclftw
-    addmember    - Add member to group - addmember <group> <user>
-    setpass      - Set user password - setpass <user> <newpassword>
-    offline_search - Search cached users offline - offline_search <username>
-    shares       - Enumerate SMB shares  - shares <target_ip>
-                   List files in share   - shares <target_ip> <share>
-                   Browse subdirectory   - shares <target_ip> "<share>\\<subdir>"
-                   Download from share   - shares <target_ip> <share> get <file>
-                   Upload to share       - shares <target_ip> <share> put <file>
-                   Tip: use quotes for multi-word shares e.g. "Department Shares"
-    get_sid      - Get user's SID       - get_sid <username>
-    getgmsa      - Get GMSA password    - getgmsa <account>
-    setowner     - Set object owner     - setowner <target_dn>
-    genericall   - Grant GenericAll     - genericall <target_dn>
-    adduac       - Add UAC flag         - adduac <username> <FLAG>
-    rmuac        - Remove UAC flag      - rmuac <username> <FLAG>
-    fix_logonHours - Remove logon-hours restriction - fix_logonHours <username>
-    addcomputer  - Add a computer       - addcomputer <computername> <password>
-    addrbcd      - Grant RBCD           - addrbcd <target> <computer> (S4U2Proxy)
-    ldap         - Get domain info      - ldap <ip>
-    maq          - Get MAQ              - maq
-    trusts       - List domain trusts   - trusts
-    get-network  - Dump DNS records     - get-network <DCIP|FQDN> [ALL=true] [ONLY_HOSTS=true]
-    timeroast    - Roast computer/trust account hashes over NTP
-                   timeroast [DCIP|FQDN] [RIDS=512-580,600-1400] [RATE=180] [TIMEOUT=24]
-                             [SRC_PORT=0] [OLD_HASHES=true] [RESOLVE=true] [OUT=file]
-                   (hashcat mode 31300; uses active session DC/name resolution when available)
-    checkpac     - Inspect the Kerberos PAC (group SIDs) for the current session - checkpac
-    savepassword - Save a password      - savepassword <password>
-    show_all_history - Show all query history
-    help         - Menu
-    exit         - Exit
-    """)
+    subtitle = _escape_markup_brackets("(tab-completes; '<x>' required, '[x]' optional)")
+    print(f"\n[bold white]Lilzey -- available commands[/bold white]  [dim]{subtitle}[/dim]")
+    for category, entries in MENU:
+        print(f"\n[bold cyan]{category}[/bold cyan]")
+        for cmd, usage, desc in entries:
+            sig = _escape_markup_brackets(f"{cmd} {usage}".rstrip().ljust(38))
+            desc = _escape_markup_brackets(desc)
+            print(f"  [bold yellow]{sig}[/bold yellow] [dim]{desc}[/dim]")
+def ntlm_bind(server, username, password, domain):
+    """NTLM-bind `server` as `username`/`password` for `domain`, trying the
+    UPN form (user@domain) first and the guessed-NetBIOS form (NETBIOS\\user,
+    via infer_netbios()) as a fallback.
+
+    UPN works whenever the domain's default UPN suffix matches its DNS name
+    (true by default for every AD domain unless someone's added/changed UPN
+    suffixes), and needs no NetBIOS-name guessing at all -- so it dodges the
+    single biggest cause of a false "invalidCredentials" with a genuinely
+    correct password: a domain whose real NetBIOS name doesn't match the
+    first label of its DNS name (common in real environments), or a `domain`
+    argument that was accidentally given as a host's FQDN (e.g.
+    'dc01.tri.lab') rather than the domain itself ('tri.lab') -- in the
+    latter case infer_netbios() would guess 'DC01', which is wrong.
+
+    Raises LDAPBindError with both attempts' errors if neither works, so the
+    caller doesn't have to guess which one mattered.
+    """
+    from ldap3.core.exceptions import LDAPBindError
+
+    upn_user = f"{username}@{domain}"
+    try:
+        return Connection(server, user=upn_user, password=password, authentication=NTLM, auto_bind=True)
+    except LDAPBindError as upn_err:
+        netbios = infer_netbios(domain)
+        legacy_user = f"{netbios}\\{username}"
+        try:
+            return Connection(server, user=legacy_user, password=password, authentication=NTLM, auto_bind=True)
+        except LDAPBindError as legacy_err:
+            raise LDAPBindError(
+                f"tried '{upn_user}' ({upn_err}) and '{legacy_user}' ({legacy_err}). "
+                f"If the password is correct, double-check that '{domain}' is the AD "
+                f"domain itself (e.g. 'tri.lab'), not a DC's hostname/FQDN (e.g. "
+                f"'dc01.tri.lab') -- the NetBIOS-name guess above would be wrong in "
+                f"that case too."
+            )
+
+
 def infer_netbios(domain):
     return domain.split('.')[0].upper()
 def domain_to_dn(domain):
@@ -184,6 +253,44 @@ def sid_to_string(binary_sid):
         offset = 8 + i * 4
         subs.append(int.from_bytes(binary_sid[offset:offset+4], byteorder='little'))
     return f"S-{revision}-{authority}-" + "-".join(str(s) for s in subs)
+
+def generate_strong_password(length=9):
+    """Cryptographically random password with at least one upper/lower/digit/symbol.
+
+    AD-safe by construction: avoids quote/backslash characters so the value
+    never collides with the unicodePwd '"password"' quoting or shell quoting
+    used elsewhere in this tool.
+    """
+    import secrets
+    import string
+
+    if length < 4:
+        length = 4  # need room for at least one of each required class
+
+    upper = string.ascii_uppercase
+    lower = string.ascii_lowercase
+    digits = string.digits
+    symbols = "!@#$%^&*()-_=+"
+    all_chars = upper + lower + digits + symbols
+
+    required = [
+        secrets.choice(upper),
+        secrets.choice(lower),
+        secrets.choice(digits),
+        secrets.choice(symbols),
+    ]
+    remaining = [secrets.choice(all_chars) for _ in range(length - len(required))]
+    pool = required + remaining
+
+    # Fisher-Yates shuffle using the same CSPRNG as the character choices
+    # (random.shuffle() is not cryptographically secure; secrets has no
+    # shuffle(), so this is the standard secrets-based substitute).
+    for i in range(len(pool) - 1, 0, -1):
+        j = secrets.randbelow(i + 1)
+        pool[i], pool[j] = pool[j], pool[i]
+
+    return "".join(pool)
+
 
 def save_password(password):
     filename = "passwords.txt"

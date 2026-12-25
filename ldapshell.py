@@ -16,10 +16,10 @@ if os.path.exists(histfile):
 
 atexit.register(readline.write_history_file, histfile)
 from src.structs import Session, Queue, DecisionNode, TreeNode, HistoryNode, SinglyLinkedList, SessionManager, BSTNode, UserCacheBST
-from src.utils import UAC_FLAGS, COMMANDS, shell_completer, show_menu, infer_netbios, domain_to_dn, check_connection, sid_to_string, save_password, resolve_sid, resolve_member_name
-from src.queries import batch_lookup, build_category_tree, print_categories, list_groups_bfs, list_users, list_computers, kerberoastable, get_sid, get_maq, list_trusts
-from src.add import add_member, add_computer, modify_uac, set_password
-from src.acls import cmd_setowner, cmd_genericall, cmd_addrbcd
+from src.utils import UAC_FLAGS, COMMANDS, shell_completer, show_menu, domain_to_dn, check_connection, sid_to_string, save_password, resolve_sid, resolve_member_name, generate_strong_password, ntlm_bind
+from src.queries import batch_lookup, build_category_tree, print_categories, list_groups_bfs, list_ous, list_users, list_computers, kerberoastable, get_sid, get_maq, list_trusts
+from src.add import add_member, add_computer, modify_uac, set_password, reset_password_ldap
+from src.acls import cmd_setowner, cmd_genericall, cmd_genericwrite, cmd_addrbcd
 from src.auth import samr_set_password
 from src.kerberos_seal import sealed_kerberos_connect
 from src.discover import get_domain_info
@@ -27,6 +27,9 @@ from src.network import run_get_network
 from src.timeroast import run_timeroast
 from src.asreproast import asreproastable
 from src.logonhours import fix_logon_hours
+from src.bloodhound import run_bloodhound
+from src.check_interesting import run_check_interesting
+from src.highvalue import check_high_value
 sessions = Session()
 current_session = None
 history = Session()
@@ -84,9 +87,16 @@ def write_krb5_conf(domain, realm, dc_ip, extra_domains=None):
 [domain_realm]
 {domain_sections}
 """
-    with open("/tmp/ldapshell_krb5.conf", "w") as f:
+    # Per-process path: a shared, hardcoded path here would let two concurrent
+    # ldapshell.py instances (e.g. two terminals, two domains/labs) clobber
+    # each other's KRB5_CONFIG mid-session -- each connect/reconnect in one
+    # process would silently repoint Kerberos at the OTHER process's realm/KDC,
+    # producing exactly the "works, then randomly doesn't, with the same
+    # correct creds" symptom.
+    krb5_conf_path = f"/tmp/ldapshell_krb5_{os.getpid()}.conf"
+    with open(krb5_conf_path, "w") as f:
         f.write(krb5_conf)
-    os.environ["KRB5_CONFIG"] = "/tmp/ldapshell_krb5.conf"
+    os.environ["KRB5_CONFIG"] = krb5_conf_path
 
 
 def domain_from_host(hostname, exclude_domain=None):
@@ -139,8 +149,15 @@ def kerberos_connect(username, domain, dc_ip, password=None, nthash=None):
     write_krb5_conf(domain, realm, dc_ip, extra_domains=[domain_from_host(dc_hostname, domain)])
 
     print(f"[*] Connecting to {dc_hostname} via Kerberos...")
-    server = Server(dc_hostname, get_info=ALL)
-    conn = Connection(server, authentication=SASL, sasl_mechanism=KERBEROS, auto_bind=True)
+    # ldap3's native SASL/KERBEROS always negotiates "no security layer" (see
+    # kerberos_seal.py's docstring), so a DC enforcing LDAP signing rejects it
+    # with strongerAuthRequired even with a perfectly valid ticket -- another
+    # "works, then sometimes just doesn't" trap. sealed_kerberos_connect()
+    # performs a properly signed+sealed bind instead (same path use_ticket
+    # already relies on), which satisfies a DC whether signing is required or
+    # merely optional, so there's no case where the native bind above helps
+    # and this doesn't.
+    conn = sealed_kerberos_connect(dc_ip, dc_hostname, domain, username)
     profile = {"ip": dc_ip, "username": username, "password": password, "conn":conn, "base_dn":domain_to_dn(domain), "connected_at": time.time(), "domain": domain, "ldaps":False, "kerberos": True, "ccache": ccache_file, "nthash": nthash}
     return profile
 
@@ -150,7 +167,8 @@ def ticket_connect(ccache_file, dc_ip, domain=None):
 
     No password/hash needed - the ticket is reused as-is, like `nxc ldap <ip> --use-kcache`.
     The username and realm are read from the ticket itself:
-    use_ticket ldap_dc2.ccache 192.168.2.2 [domain]
+    use_ticket <path.ccache|.kirbi> <dc_ip> [domain]
+    e.g. use_ticket /home/kali/j.reed.ccache 10.1.203.34 tri.lab
     Returns the session profile dict, raises on failure.
     """
     from impacket.krb5.ccache import CCache
@@ -323,11 +341,10 @@ def connect(initial_command=None):
             domain = command[3]
             dc_ip = command[4]
 
-            netbios = infer_netbios(domain)
             base_dn = domain_to_dn(domain)
             try:
                 server = Server(dc_ip, get_info=ALL)
-                conn = Connection(server, user=f"{netbios}\\{username}", password=password, authentication=NTLM, auto_bind=True)
+                conn = ntlm_bind(server, username, password, domain)
                 profile = {"ip": dc_ip, "username": username, "password": password, "conn":conn, "base_dn":base_dn, "connected_at": time.time(), "domain": domain, "ldaps": False}
                 if sessions.size() >= MAX_SESSIONS:
                     removed = sessions.items.pop(0)
@@ -389,7 +406,9 @@ def connect(initial_command=None):
                 print(f"[-] Connection Failed: {e}")
         elif command[0] == "use_ticket":
             if len(command) < 3:
-                print("use_ticket <ccache_file> <dc_ip> [domain] - Connect via Kerberos using an existing ticket file (.ccache/.kirbi); domain is read from the ticket if omitted")
+                print("use_ticket <path.ccache|.kirbi> <dc_ip> [domain]")
+                print("  e.g. use_ticket /home/kali/j.reed.ccache 10.1.203.34 tri.lab")
+                print("  domain is read from the ticket itself if omitted; only override it for a cross-realm ticket.")
                 continue
             ccache_file = command[1]
             dc_ip = command[2]
@@ -418,17 +437,22 @@ def connect(initial_command=None):
             nthash = command[2]
             domain = command[3]
             dc_ip = command[4]
-            netbios = infer_netbios(domain)
             base_dn = domain_to_dn(domain)
 
             if ":" not in nthash:
                 password = f"aad3b435b51404eeaad3b435b51404ee:{nthash}"
             else:
                 password = nthash
+            # Store only the bare NT hash in the session: shares, setpass's
+            # SAMR fallback, and getgmsa's LDAPS retry all read
+            # session["nthash"] expecting just the NT hash, not "LM:NT" --
+            # connectk_hash already normalizes this the same way below.
+            if ":" in nthash:
+                nthash = nthash.split(":", 1)[1]
 
             try:
                 server = Server(dc_ip, get_info=ALL)
-                conn = Connection(server, user=f"{netbios}\\{username}", password=password, authentication=NTLM, auto_bind=True)
+                conn = ntlm_bind(server, username, password, domain)
                 profile = {"ip": dc_ip, "username": username, "password": password, "conn":conn, "base_dn":base_dn, "connected_at": time.time(), "domain": domain, "nthash": nthash, "ldaps": False}
                 if sessions.size() >= MAX_SESSIONS:
                     removed = sessions.items.pop(0)
@@ -450,12 +474,11 @@ def connect(initial_command=None):
             password = command[2]
             domain = command[3]
             dc_ip = command[4]
-            netbios = infer_netbios(domain)
             base_dn = domain_to_dn(domain)
             try:
                 tls = Tls(validate=ssl.CERT_NONE)
                 server = Server(dc_ip, port=636, use_ssl=True, get_info=ALL, tls=tls)
-                conn = Connection(server, user=f"{netbios}\\{username}", password=password, authentication=NTLM, auto_bind=True)
+                conn = ntlm_bind(server, username, password, domain)
                 profile = {"ip": dc_ip, "username": username, "password": password, "conn":conn, "base_dn":base_dn, "connected_at": time.time(), "domain": domain, "ldaps": True}
                 if sessions.size() >= MAX_SESSIONS:
                     removed = sessions.items.pop(0)
@@ -553,6 +576,7 @@ def connect(initial_command=None):
                 print("No Active Session!")
                 continue
             list_groups_bfs(current_session["conn"], current_session["base_dn"])
+            list_ous(current_session["conn"], current_session["base_dn"])
         elif command[0] == "users":
             if not current_session:
                 print("No Active Session!")
@@ -618,20 +642,71 @@ def connect(initial_command=None):
                 print(f"[-] Error running aclftw: {e}")
 
         elif command[0] == "setpass":
-
-            if len(command) < 3:
-                print("setpass <user> <newpassword>")
+            if not current_session:
+                print("No active session! Please 'use' a session or 'connect' first.")
+                continue
+            if len(command) < 2:
+                print("setpass <user> [newpassword]  (omit newpassword to auto-generate a strong one)")
                 continue
 
             target_user = command[1]
-            newpass = command[2]
+            if len(command) >= 3:
+                newpass = command[2]
+                generated = False
+            else:
+                newpass = generate_strong_password(9)
+                generated = True
+                print(f"[*] No password given; generated one: {newpass}")
 
-            # Use SAMR protocol over SMB (port 445) - no SSL needed
+            # 1) Try over the already-authenticated LDAP connection first. This
+            #    works no matter how the session authenticated (password, NTLM
+            #    hash, or a sealed/LDAPS Kerberos bind) and needs no separate
+            #    credentials, unlike SAMR -- so it's the only option that works
+            #    for sessions from connectk/connectk_hash/use_ticket.
+            ldap_ok = False
+            ldap_result = None
             try:
-                samr_set_password(current_session, target_user, newpass)
-                print(f"[+] Password changed successfully for {target_user}")
+                ldap_ok, ldap_result = reset_password_ldap(
+                    current_session["conn"], current_session["base_dn"], target_user, newpass
+                )
             except Exception as e:
-                print(f"[-] Failed to change password: {e}")
+                ldap_result = {"result": None, "description": str(e)}
+
+            if ldap_ok:
+                print(f"[bold green][+] Password changed successfully for {target_user} (via LDAP)[/bold green]")
+                if generated:
+                    print(f"[bold green][+] New password: {newpass}[/bold green]")
+                continue
+
+            result_code = (ldap_result or {}).get("result")
+            # resultCode 53 (unwillingToPerform) / 8 (strongAuthRequired): AD
+            # refused because the channel isn't confidential (not LDAPS, and
+            # not a signed+sealed Kerberos bind) -- a transport problem, not a
+            # permissions one. SAMR bypasses that requirement entirely, so
+            # it's worth trying as a fallback if this session actually has
+            # credentials for it.
+            if result_code in (53, 8):
+                have_samr_creds = bool(current_session.get("password") or current_session.get("nthash"))
+                if have_samr_creds:
+                    print(f"[yellow][!] LDAP password change needs a confidential channel (LDAPS or sealed Kerberos): "
+                          f"{(ldap_result or {}).get('description')}. Falling back to SAMR...[/yellow]")
+                    try:
+                        samr_set_password(current_session, target_user, newpass)
+                        print(f"[bold green][+] Password changed successfully for {target_user} (via SAMR)[/bold green]")
+                        if generated:
+                            print(f"[bold green][+] New password: {newpass}[/bold green]")
+                    except Exception as e:
+                        print(f"[bold red][-] Failed to change password via SAMR: {e}[/bold red]")
+                else:
+                    print(f"[bold red][-] LDAP password change needs a confidential channel (LDAPS or sealed Kerberos), "
+                          f"and this session has no password/NT hash to fall back to SAMR with "
+                          f"(it was likely established via a Kerberos ticket/ccache). "
+                          f"Reconnect over LDAPS, or use 'connect'/'connect_hash' if you need SAMR.[/bold red]")
+            else:
+                desc = (ldap_result or {}).get("description") or ldap_result
+                print(f"[bold red][-] Failed to change password for {target_user}: {desc}[/bold red]")
+                if conn_failed_authz(current_session) or result_code == 50:
+                    print_pac_hint(current_session)
 
         elif command[0] == "savepassword":
 
@@ -852,16 +927,18 @@ def connect(initial_command=None):
                 #    requirement, so no NTLM sign/seal (which ldap3 cannot do) is needed.
                 if not nt_hash:
                     print("[*] Impacket retrieval failed. Retrying over LDAPS (636)...")
-                    netbios = infer_netbios(current_session["domain"])
                     try:
                         tls = Tls(validate=ssl.CERT_NONE)
                         srv = Server(current_session["ip"], port=636, use_ssl=True, get_info=ALL, tls=tls)
                         if kerberos:
                             ldaps_conn = Connection(srv, authentication=SASL, sasl_mechanism=KERBEROS, auto_bind=True)
                         elif current_session.get("nthash"):
-                            ldaps_conn = Connection(srv, user=f"{netbios}\\{current_session['username']}", password=f"aad3b435b51404eeaad3b435b51404ee:{current_session['nthash']}", authentication=NTLM, auto_bind=True)
+                            ldaps_conn = ntlm_bind(srv, current_session['username'],
+                                                    f"aad3b435b51404eeaad3b435b51404ee:{current_session['nthash']}",
+                                                    current_session["domain"])
                         else:
-                            ldaps_conn = Connection(srv, user=f"{netbios}\\{current_session['username']}", password=current_session["password"], authentication=NTLM, auto_bind=True)
+                            ldaps_conn = ntlm_bind(srv, current_session['username'],
+                                                    current_session["password"], current_session["domain"])
                         nt_hash = read_managed_password(ldaps_conn, base_dn)
                         ldaps_conn.unbind()
                     except Exception as e:
@@ -955,6 +1032,20 @@ def connect(initial_command=None):
                 cmd_genericall(current_session["conn"], current_session["base_dn"], target, session_username)
             except Exception as e:
                 print(f"[-] Error adding Genericall: {e}")
+        elif command[0] == "genericwrite":
+            if not current_session:
+                print("No active session! Please 'use' a session or 'connect' first.")
+                continue
+            if len(command) < 2:
+                print("genericwrite <target_account>")
+                continue
+            target = command[1]
+            session_username = current_session["username"]
+
+            try:
+                cmd_genericwrite(current_session["conn"], current_session["base_dn"], target, session_username)
+            except Exception as e:
+                print(f"[-] Error adding GenericWrite: {e}")
         elif command[0] == "adduac":
             if not current_session:
                 print("No active session! Please 'use' a session or 'connect' first.")
@@ -1034,6 +1125,23 @@ def connect(initial_command=None):
         elif command[0] == "timeroast":
             domain = current_session.get("domain") if current_session else None
             run_timeroast(command[1:], session=current_session, domain=domain)
+
+        elif command[0].lower() == "bloodhound":
+            domain = current_session.get("domain") if current_session else None
+            run_bloodhound(command[1:], session=current_session, domain=domain)
+
+        elif command[0].lower() == "check_interesting":
+            domain = current_session.get("domain") if current_session else None
+            run_check_interesting(command[1:], session=current_session, domain=domain)
+
+        elif command[0].lower() == "highvalue":
+            if not current_session:
+                print("No active session! Please 'use' a session or 'connect' first.")
+                continue
+            try:
+                check_high_value(current_session["conn"], current_session["base_dn"])
+            except Exception as e:
+                print(f"[-] Error enumerating high-value targets: {e}")
 
         elif command[0] == "maq":
             if not current_session:

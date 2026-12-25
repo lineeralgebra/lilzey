@@ -16,8 +16,25 @@ def samr_set_password(current_session, target_user, newpass):
     dc_ip = current_session["ip"]
     domain = current_session["domain"]
     sess_user = current_session["username"]
-    sess_pass = current_session["password"]
-    nthash = current_session.get("nthash", "")
+    sess_pass = current_session.get("password")
+    nthash = current_session.get("nthash")
+
+    # SAMR here authenticates with NTLM (password or NT hash), never Kerberos.
+    # A session established via a Kerberos ticket/ccache (connectk, connectk_hash,
+    # use_ticket) has neither in the session dict -- current_session["password"]
+    # and ["nthash"] are both None by design, since that auth method never
+    # involves a password or NT hash at all. Passing None into impacket's
+    # set_credentials() doesn't raise a clear error; it surfaces much later as
+    # a cryptic "object of type 'NoneType' has no len()" deep in the NTLM/SMB
+    # code. Fail fast here instead, with a message that says what to do.
+    if not nthash and not sess_pass:
+        raise Exception(
+            "this session has no password or NT hash to authenticate a SAMR "
+            "connection with (it was established via a Kerberos ticket/ccache, "
+            "which carries neither). Use the LDAP-based reset instead -- "
+            "'setpass' already tries that first automatically -- or reconnect "
+            "with 'connect'/'connect_hash' if you need SAMR specifically."
+        )
 
     lmhash = ""
     if nthash:
